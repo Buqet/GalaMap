@@ -4,7 +4,7 @@ mod geo;
 
 use camera::{MAX_ZOOM, MIN_ZOOM, ZOOM_STEP};
 use data::{load_world, AreaKind, RoadKind};
-use geo::{clip_rect, fit, mercator, path_of, project, Poly};
+use geo::{clip_rect, fit, mercator, path_of, project, simplify, Poly};
 use minifb::{Key, MouseButton, MouseMode, Window, WindowOptions};
 use std::time::Instant;
 use tiny_skia::*;
@@ -30,14 +30,25 @@ fn main() {
         .flat_map(|c| &c.parts)
         .filter(|p| p.points.len() >= 3)
         .map(|part| {
-            let pts: Vec<(f64, f64)> =
-                part.points.iter().map(|&(lon, lat)| mercator(lon, lat)).collect();
+            let pts: Vec<(f64, f64)> = part
+                .points
+                .iter()
+                .map(|&(lon, lat)| mercator(lon, lat))
+                .collect();
             let (mut mn, mut mx) = ((f64::MAX, f64::MAX), (f64::MIN, f64::MIN));
             for &(x, y) in &pts {
                 mn = (mn.0.min(x), mn.1.min(y));
                 mx = (mx.0.max(x), mx.1.max(y));
             }
-            Poly { pts, min: mn, max: mx }
+            let lod_fine = simplify(&pts, 0.00025);
+            let lod_coarse = simplify(&pts, 0.001);
+            Poly {
+                pts,
+                lod_fine,
+                lod_coarse,
+                min: mn,
+                max: mx,
+            }
         })
         .collect();
 
@@ -46,7 +57,12 @@ fn main() {
         .filter(|c| c.outline.len() >= 3)
         .map(|c| {
             let outline = project(&c.outline);
-            let water: Vec<Poly> = c.water.iter().filter(|p| p.len() >= 3).map(|p| project(p)).collect();
+            let water: Vec<Poly> = c
+                .water
+                .iter()
+                .filter(|p| p.len() >= 3)
+                .map(|p| project(p))
+                .collect();
             let areas: Vec<(AreaKind, Poly)> = c
                 .areas
                 .iter()
@@ -57,13 +73,27 @@ fn main() {
                 .roads
                 .iter()
                 .filter(|r| r.points.len() >= 2)
-                .map(|r| (r.kind, r.points.iter().map(|&(lo, la)| mercator(lo, la)).collect()))
+                .map(|r| {
+                    (
+                        r.kind,
+                        r.points.iter().map(|&(lo, la)| mercator(lo, la)).collect(),
+                    )
+                })
                 .collect();
-            let buildings: Vec<Poly> = c.buildings.iter().filter(|p| p.len() >= 3).map(|p| project(p)).collect();
+            let buildings: Vec<Poly> = c
+                .buildings
+                .iter()
+                .filter(|p| p.len() >= 3)
+                .map(|p| project(p))
+                .collect();
             // общий габарит для отсечения: вода/зоны/дороги могут выходить за контур застройки
             let mut min = outline.min;
             let mut max = outline.max;
-            for p in water.iter().chain(&buildings).chain(areas.iter().map(|(_, p)| p)) {
+            for p in water
+                .iter()
+                .chain(&buildings)
+                .chain(areas.iter().map(|(_, p)| p))
+            {
                 min = (min.0.min(p.min.0), min.1.min(p.min.1));
                 max = (max.0.max(p.max.0), max.1.max(p.max.1));
             }
@@ -91,7 +121,10 @@ fn main() {
         "worldmap — тяни мышью, колесо = зум, R = сброс, Esc = выход",
         w,
         h,
-        WindowOptions { resize: true, ..WindowOptions::default() },
+        WindowOptions {
+            resize: true,
+            ..WindowOptions::default()
+        },
     )
     .unwrap();
     window.set_target_fps(120);
@@ -136,7 +169,11 @@ fn main() {
     let mut road_edge = Paint::default();
     road_edge.set_color_rgba8(150, 110, 60, 255);
     road_edge.anti_alias = true;
-    let stroke = Stroke { width: 1.2, line_join: LineJoin::Round, ..Default::default() };
+    let stroke = Stroke {
+        width: 1.2,
+        line_join: LineJoin::Round,
+        ..Default::default()
+    };
 
     // --- состояние плавности ---
     let mut last_mouse: Option<(f64, f64)> = None;
@@ -202,8 +239,8 @@ fn main() {
         if let Some((_, scroll)) = window.get_scroll_wheel() {
             if scroll != 0.0 {
                 let notch = (scroll as f64).clamp(-2.0, 2.0); // защита от «больших» значений колеса/тачпада
-                target_log_zoom = (target_log_zoom + notch * ZOOM_STEP)
-                    .clamp(MIN_ZOOM.ln(), MAX_ZOOM.ln());
+                target_log_zoom =
+                    (target_log_zoom + notch * ZOOM_STEP).clamp(MIN_ZOOM.ln(), MAX_ZOOM.ln());
             }
         }
         let cur_log = cam.zoom.ln();
@@ -247,9 +284,18 @@ fn main() {
             if (sx1 - sx0) < 0.4 && (sy1 - sy0) < 0.4 {
                 continue; // меньше точки
             }
-            // проекция + прореживание вершин, которые ближе ~0.5px друг к другу
-            let mut sp: Vec<(f64, f64)> = Vec::with_capacity(poly.pts.len());
-            for &(x, y) in &poly.pts {
+            // На малом масштабе берём предвычисленный контур, сохраняя все
+            // исходные вершины для крупного зума. Это убирает основную
+            // стоимость пересчёта сотен тысяч невидимых/субпиксельных точек.
+            let source = if cam.zoom < 800.0 {
+                &poly.lod_coarse
+            } else if cam.zoom < 2_500.0 {
+                &poly.lod_fine
+            } else {
+                &poly.pts
+            };
+            let mut sp: Vec<(f64, f64)> = Vec::with_capacity(source.len());
+            for &(x, y) in source {
                 let p = cam.to_screen(x, y, wf, hf);
                 match sp.last() {
                     Some(&l) if (p.0 - l.0).powi(2) + (p.1 - l.1).powi(2) < 0.25 => {}
@@ -260,7 +306,11 @@ fn main() {
                 continue;
             }
             let needs_clip = sx0 < -m || sx1 > wf + m || sy0 < -m || sy1 > hf + m;
-            let sp = if needs_clip { clip_rect(&sp, -m, -m, wf + m, hf + m) } else { sp };
+            let sp = if needs_clip {
+                clip_rect(&sp, -m, -m, wf + m, hf + m)
+            } else {
+                sp
+            };
             if sp.len() < 3 {
                 continue;
             }
@@ -277,7 +327,12 @@ fn main() {
         }
 
         // --- города ---
-        let round = |wd: f32| Stroke { width: wd, line_cap: LineCap::Round, line_join: LineJoin::Round, ..Default::default() };
+        let round = |wd: f32| Stroke {
+            width: wd,
+            line_cap: LineCap::Round,
+            line_join: LineJoin::Round,
+            ..Default::default()
+        };
         for city in &cities {
             let poly = &city.outline;
             // отсечение по общему габариту города (коса/трассы шире контура застройки)
@@ -293,13 +348,22 @@ fn main() {
             if size < 10.0 {
                 let (cx, cy) = cam.to_screen(city.center.0, city.center.1, wf, hf);
                 if let Some(path) = PathBuilder::from_circle(cx as f32, cy as f32, 3.5) {
-                    pixmap.fill_path(&path, &city_fill, FillRule::Winding, Transform::identity(), None);
+                    pixmap.fill_path(
+                        &path,
+                        &city_fill,
+                        FillRule::Winding,
+                        Transform::identity(),
+                        None,
+                    );
                     pixmap.stroke_path(&path, &city_line, &stroke, Transform::identity(), None);
                 }
                 continue;
             }
             let proj = |p: &Poly| -> Vec<(f64, f64)> {
-                p.pts.iter().map(|&(x, y)| cam.to_screen(x, y, wf, hf)).collect()
+                p.pts
+                    .iter()
+                    .map(|&(x, y)| cam.to_screen(x, y, wf, hf))
+                    .collect()
             };
             let mut fill_poly = |p: &Poly, paint: &Paint, edge: Option<&Paint>| {
                 let sp = proj(p);
@@ -333,7 +397,10 @@ fn main() {
             }
             // 5) дороги: мелкие — при size > 400, средние — > 150, главные — всегда
             let draw_road = |pixmap: &mut Pixmap, pts: &[(f64, f64)], paint: &Paint, wd: f32| {
-                let sp: Vec<(f64, f64)> = pts.iter().map(|&(x, y)| cam.to_screen(x, y, wf, hf)).collect();
+                let sp: Vec<(f64, f64)> = pts
+                    .iter()
+                    .map(|&(x, y)| cam.to_screen(x, y, wf, hf))
+                    .collect();
                 let (mut ax, mut ay, mut bx, mut by) = (f64::MAX, f64::MAX, f64::MIN, f64::MIN);
                 for &(x, y) in &sp {
                     ax = ax.min(x);
@@ -351,8 +418,12 @@ fn main() {
             for pass in 0..3 {
                 for (k, pts) in &city.roads {
                     match (pass, k) {
-                        (0, RoadKind::Minor) if size > 400.0 => draw_road(&mut pixmap, pts, &road_minor, 1.0),
-                        (1, RoadKind::Secondary) if size > 150.0 => draw_road(&mut pixmap, pts, &road_sec, 2.0),
+                        (0, RoadKind::Minor) if size > 400.0 => {
+                            draw_road(&mut pixmap, pts, &road_minor, 1.0)
+                        }
+                        (1, RoadKind::Secondary) if size > 150.0 => {
+                            draw_road(&mut pixmap, pts, &road_sec, 2.0)
+                        }
                         (2, RoadKind::Primary) => {
                             draw_road(&mut pixmap, pts, &road_edge, 4.0);
                             draw_road(&mut pixmap, pts, &road_pri, 2.6);
