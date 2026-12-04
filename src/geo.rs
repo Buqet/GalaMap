@@ -5,6 +5,7 @@ use tiny_skia::{Path, PathBuilder};
 pub struct Poly {
     pub pts: Vec<(f64, f64)>,
     /// Предвычисленные уровни детализации. Исходный контур всегда сохраняется в `pts`.
+    pub lod_motion: Vec<(f64, f64)>,
     pub lod_fine: Vec<(f64, f64)>,
     pub lod_coarse: Vec<(f64, f64)>,
     pub min: (f64, f64),
@@ -27,10 +28,12 @@ pub fn project(pts: &[(f64, f64)]) -> Poly {
         mn = (mn.0.min(x), mn.1.min(y));
         mx = (mx.0.max(x), mx.1.max(y));
     }
+    let lod_motion = simplify(&pts, 0.004);
     let lod_fine = simplify(&pts, 0.00025);
     let lod_coarse = simplify(&pts, 0.001);
     Poly {
         pts,
+        lod_motion,
         lod_fine,
         lod_coarse,
         min: mn,

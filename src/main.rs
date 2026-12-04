@@ -40,10 +40,12 @@ fn main() {
                 mn = (mn.0.min(x), mn.1.min(y));
                 mx = (mx.0.max(x), mx.1.max(y));
             }
+            let lod_motion = simplify(&pts, 0.004);
             let lod_fine = simplify(&pts, 0.00025);
             let lod_coarse = simplify(&pts, 0.001);
             Poly {
                 pts,
+                lod_motion,
                 lod_fine,
                 lod_coarse,
                 min: mn,
@@ -127,7 +129,7 @@ fn main() {
         },
     )
     .unwrap();
-    window.set_target_fps(120);
+    window.set_target_fps(60);
 
     let mut cam = fit(&polys, w as f64, h as f64);
     let mut pixmap = Pixmap::new(w as u32, h as u32).unwrap();
@@ -287,7 +289,12 @@ fn main() {
             // На малом масштабе берём предвычисленный контур, сохраняя все
             // исходные вершины для крупного зума. Это убирает основную
             // стоимость пересчёта сотен тысяч невидимых/субпиксельных точек.
-            let source = if cam.zoom < 800.0 {
+            let interactive = dragging
+                || vel.0.abs() + vel.1.abs() > 4.0
+                || (target_log_zoom - cam.zoom.ln()).abs() > 1e-4;
+            let source = if interactive {
+                &poly.lod_motion
+            } else if cam.zoom < 800.0 {
                 &poly.lod_coarse
             } else if cam.zoom < 2_500.0 {
                 &poly.lod_fine
