@@ -22,35 +22,54 @@ struct CityGeo {
     max: (f64, f64),
 }
 
+fn region_style(name: &str) -> usize {
+    match name {
+        "Калининградская область" => 1,
+        "Крым" => 2,
+        "Республика Карелия" => 3,
+        "Мурманская область" => 4,
+        "Псковская область" => 5,
+        "Смоленская область" => 6,
+        "Тверская область" => 7,
+        "Ленинградская область" => 8,
+        _ => 0,
+    }
+}
+
 fn main() {
     let (countries, cities_raw) = load_world();
 
     let polys: Vec<Poly> = countries
         .iter()
-        .flat_map(|c| &c.parts)
-        .filter(|p| p.points.len() >= 3)
-        .map(|part| {
-            let pts: Vec<(f64, f64)> = part
-                .points
+        .flat_map(|c| {
+            let style = region_style(&c.name);
+            c.parts
                 .iter()
-                .map(|&(lon, lat)| mercator(lon, lat))
-                .collect();
-            let (mut mn, mut mx) = ((f64::MAX, f64::MAX), (f64::MIN, f64::MIN));
-            for &(x, y) in &pts {
-                mn = (mn.0.min(x), mn.1.min(y));
-                mx = (mx.0.max(x), mx.1.max(y));
-            }
-            let lod_motion = simplify(&pts, 0.004);
-            let lod_fine = simplify(&pts, 0.00025);
-            let lod_coarse = simplify(&pts, 0.001);
-            Poly {
-                pts,
-                lod_motion,
-                lod_fine,
-                lod_coarse,
-                min: mn,
-                max: mx,
-            }
+                .filter(move |p| p.points.len() >= 3)
+                .map(move |part| {
+                    let pts: Vec<(f64, f64)> = part
+                        .points
+                        .iter()
+                        .map(|&(lon, lat)| mercator(lon, lat))
+                        .collect();
+                    let (mut mn, mut mx) = ((f64::MAX, f64::MAX), (f64::MIN, f64::MIN));
+                    for &(x, y) in &pts {
+                        mn = (mn.0.min(x), mn.1.min(y));
+                        mx = (mx.0.max(x), mx.1.max(y));
+                    }
+                    let lod_motion = simplify(&pts, 0.0005);
+                    let lod_fine = simplify(&pts, 0.00025);
+                    let lod_coarse = simplify(&pts, 0.001);
+                    Poly {
+                        pts,
+                        style,
+                        lod_motion,
+                        lod_fine,
+                        lod_coarse,
+                        min: mn,
+                        max: mx,
+                    }
+                })
         })
         .collect();
 
@@ -135,12 +154,29 @@ fn main() {
     let mut pixmap = Pixmap::new(w as u32, h as u32).unwrap();
     let mut buffer = vec![0u32; w * h];
 
-    let mut fill = Paint::default();
-    fill.set_color_rgba8(200, 220, 200, 255);
-    fill.anti_alias = true;
-    let mut line = Paint::default();
-    line.set_color_rgba8(60, 80, 60, 255);
-    line.anti_alias = true;
+    let colors = [
+        (200, 220, 200, 60, 80, 60),
+        (217, 194, 240, 104, 69, 142),
+        (244, 196, 163, 154, 85, 53),
+        (246, 213, 154, 140, 93, 38),
+        (184, 231, 216, 45, 102, 112),
+        (242, 176, 186, 129, 56, 68),
+        (193, 211, 242, 62, 77, 139),
+        (232, 198, 151, 126, 77, 31),
+        (192, 224, 236, 48, 92, 117),
+    ];
+    let mut region_fills = Vec::new();
+    let mut region_lines = Vec::new();
+    for &(r, g, b, lr, lg, lb) in &colors {
+        let mut fill = Paint::default();
+        fill.set_color_rgba8(r, g, b, 255);
+        fill.anti_alias = true;
+        region_fills.push(fill);
+        let mut line = Paint::default();
+        line.set_color_rgba8(lr, lg, lb, 255);
+        line.anti_alias = true;
+        region_lines.push(line);
+    }
     let mut city_fill = Paint::default();
     city_fill.set_color_rgba8(235, 160, 90, 255);
     city_fill.anti_alias = true;
@@ -328,8 +364,21 @@ fn main() {
             }
             pb.close();
             if let Some(path) = pb.finish() {
-                pixmap.fill_path(&path, &fill, FillRule::Winding, Transform::identity(), None);
-                pixmap.stroke_path(&path, &line, &stroke, Transform::identity(), None);
+                let style = poly.style.min(region_fills.len() - 1);
+                pixmap.fill_path(
+                    &path,
+                    &region_fills[style],
+                    FillRule::Winding,
+                    Transform::identity(),
+                    None,
+                );
+                pixmap.stroke_path(
+                    &path,
+                    &region_lines[style],
+                    &stroke,
+                    Transform::identity(),
+                    None,
+                );
             }
         }
 
