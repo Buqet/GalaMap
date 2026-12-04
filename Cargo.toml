@@ -1,0 +1,13 @@
+[package]
+name = "worldmap"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+ron = "0.8"
+tiny-skia = "0.11"
+minifb = "0.27"
+
+[profile.dev]
+opt-level = 2
